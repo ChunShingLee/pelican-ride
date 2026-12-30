@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>鹈鹕逆行飙单车</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #146a7d; touch-action: none; user-select: none; -webkit-user-select: none; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/build/three.module.js" } }
+  </script>
+  <script>
+    (function () {
+      let curScene = new URLSearchParams(location.search).get('scene') === 'detail' ? 'detail' : 'feed';
+      const containerListeners = new Map();
+      const safeListeners = new Set();
+      const audioEls = [];
+      let pendingBgm = null;
+      let audioUnlocked = false;
+
+      // Unlock BGM & preload SFX cleanly on first user gesture (iOS Safari / WeChat safe!)
+      function unlockAudio() {
+        if (pendingBgm && pendingBgm.paused) {
+          pendingBgm.play().then(() => { pendingBgm = null; }).catch(() => {});
+        }
+        if (audioUnlocked) return;
+        audioUnlocked = true;
+        for (const item of audioEls) {
+          if (item.el !== pendingBgm && item.el.readyState === 0 && item.el.src) {
+            try { item.el.load(); } catch (_) {}
+          }
+        }
+      }
+      window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+      window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+
+      function sysInfo() {
+        const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+        const isFeed = curScene === 'feed';
+        return {
+          windowWidth: w, windowHeight: h, screenWidth: w, screenHeight: h,
+          pixelRatio: window.devicePixelRatio || 1,
+          safeArea: isFeed
+            ? { left: 12, top: Math.round(h * 0.12), right: w - 12, bottom: Math.round(h * 0.88), width: w - 24, height: Math.round(h * 0.76) }
+            : { left: 14, top: Math.round(h * 0.06), right: w - 14, bottom: Math.round(h * 0.96), width: w - 28, height: Math.round(h * 0.90) },
+          avoidAreas: isFeed
+            ? [{ left: w - 60, top: Math.round(h * 0.48), right: w, bottom: Math.round(h * 0.85), width: 60, height: Math.round(h * 0.37) }]
+            : []
+        };
+      }
+
+      function emitScene(next) {
+        curScene = next;
+        const info = sysInfo();
+        safeListeners.forEach(fn => { try { fn({ safeArea: info.safeArea, avoidAreas: info.avoidAreas }); } catch (_) {} });
+        const list = containerListeners.get('sceneChange');
+        if (list) list.forEach(fn => { try { fn({ scene: curScene }); } catch (_) {} });
+        try { window.parent?.postMessage({ type: 'lan-scene', scene: curScene }, '*'); } catch (_) {}
+      }
+
+      window.addEventListener('message', e => {
+        if (e.data && e.data.type === 'lan-toggle-scene') {
+          emitScene(curScene === 'feed' ? 'detail' : 'feed');
+        }
+      });
+
+      window.tt = {
+        getSystemInfoSync: sysInfo,
+        getLaunchOptionsSync: () => ({ query: {}, scene: curScene }),
+        onShow: fn => { document.addEventListener('visibilitychange', () => { if (!document.hidden) fn({}); }); },
+        offShow: () => {},
+        onHide: fn => { document.addEventListener('visibilitychange', () => { if (document.hidden) fn(); }); },
+        offHide: () => {},
+        onWindowResize: fn => { window.addEventListener('resize', () => fn(sysInfo())); },
+        offWindowResize: () => {},
+        onSafeAreaChange: fn => { safeListeners.add(fn); },
+        offSafeAreaChange: fn => { safeListeners.delete(fn); },
+        onGameContainerEvent(ev, fn) {
+          if (typeof ev === 'function') { fn = ev; ev = 'sceneChange'; }
+          if (!containerListeners.has(ev)) containerListeners.set(ev, new Set());
+          containerListeners.get(ev).add(fn);
+          if (ev === 'sceneChange') setTimeout(() => { try { fn({ scene: curScene }); } catch (_) {} }, 0);
+        },
+        offGameContainerEvent(ev, fn) {
+          containerListeners.get(ev)?.delete(fn);
+        },
+        callGameContainerMethod({ method, success }) {
+          if (method === 'enterDetail') {
+            setTimeout(() => { emitScene('detail'); success?.({ data: {} }); }, 16);
+            return;
+          }
+          if (method === 'getLongArticleInfo') {
+            success?.({ data: { aid: 'web-share-pelican-ride' } });
+            return;
+          }
+          success?.({ data: {} });
+        },
+        reportScene({ success } = {}) { success?.({}); },
+        setPreferredFramesPerSecond() {},
+        vibrateShort({ success } = {}) { try { navigator.vibrate?.(18); } catch (_) {} success?.({ errMsg: 'ok' }); },
+        vibrateLong({ success } = {}) { try { navigator.vibrate?.(75); } catch (_) {} success?.({ errMsg: 'ok' }); },
+        createInnerAudioContext() {
+          const el = document.createElement('audio');
+          el.preload = 'auto';
+          el.setAttribute('playsinline', '');
+          audioEls.push({ el });
+          return {
+            get src() { return el.src; }, set src(v) { el.src = v; },
+            get loop() { return el.loop; }, set loop(v) { el.loop = v; },
+            get volume() { return el.volume; }, set volume(v) { el.volume = v; },
+            get paused() { return el.paused; },
+            play() {
+              const p = el.play();
+              if (p && p.catch) p.catch(() => { if (el.loop) pendingBgm = el; });
+            },
+            pause() { el.pause(); },
+            stop() { el.pause(); try { el.currentTime = 0; } catch (_) {} },
+            seek(s) { try { el.currentTime = s; } catch (_) {} },
+            destroy() { el.pause(); el.src = ''; }
+          };
+        },
+        request({ url, data, success }) {
+          const key = 'pelican_ride_web_archive_v3';
+          if (url && url.endsWith('/save')) {
+            try { localStorage.setItem(key, data?.archive || ''); } catch (_) {}
+            success?.({ statusCode: 200, data: { BaseResp: { StatusCode: 0 }, update_time: Date.now() } });
+          } else {
+            let val = null;
+            try { val = localStorage.getItem(key); } catch (_) {}
+            success?.({ statusCode: 200, data: { BaseResp: { StatusCode: 0 }, exist: Boolean(val), archive: val || '', update_time: Date.now() } });
+          }
+        }
+      };
+    })();
+  </script>
+  <script src="./douyin-interact-bridge-sdk.js"></script>
+</head>
+<body>
+  <canvas id="game" aria-label="鹈鹕逆行飙单车"></canvas>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
